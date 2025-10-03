@@ -11,7 +11,7 @@ This project implements a custom CNN architecture called "Christmas Tree Net" fo
 - **Efficient Architecture**: Depthwise separable convolutions for parameter reduction
 - **Advanced Augmentation**: Albumentations with Cutout regularization
 - **High Performance**: 85.49% accuracy on CIFAR-10
-- **Compact Model**: Only 1.7M parameters
+- **Compact Model**: Only 0.16M parameters
 - **Reproducible**: Fixed seeds and comprehensive logging
 
 ## 🏗️ Model Architecture
@@ -21,43 +21,55 @@ The model follows a hierarchical "Christmas Tree" structure with 4 main blocks, 
 
 > **Architecture Philosophy**: The "Christmas Tree" design progressively widens and deepens the network, similar to how a Christmas tree expands from top to bottom, allowing for efficient feature extraction at multiple scales.
 
+### 🎯 Design Rationale
+
+#### Progressive Feature Extraction Strategy
+1. **Block 1**: Maintains full spatial resolution (32×32) while expanding channels (3→16→32→16)
+2. **Block 2**: Continues channel expansion (16→32→64→32) with first spatial reduction (32×32→16×16)
+3. **Block 3**: Introduces depthwise separable convolutions for efficiency, reduces to 8×8 spatial
+4. **Block 4**: Final feature processing with dilated convolutions for multi-scale features
+
+#### Key Design Choices
+- **No MaxPooling**: Uses strided convolutions for spatial reduction to preserve information
+- **Channel Compression**: Pointwise convolutions reduce channels after expansion
+- **Multi-scale Features**: Dilated convolutions capture features at different scales
+- **Efficient Operations**: Depthwise separable convolutions reduce parameters by 8-9x
+
 #### 🌲 Block 1: Initial Feature Extraction
 | Layer | Input → Output | Channels | Spatial | Receptive Field |
 |-------|----------------|----------|---------|-----------------|
 | basic_conv | 3 → 16 | 32×32 → 32×32 | RF=3 |
 | basic_conv | 16 → 32 | 32×32 → 32×32 | RF=5 |
-| basic_conv_stride_2 | 32 → 64 | 32×32 → 16×16 | RF=9 |
-| pointwise_conv | 64 → 16 | 16×16 → 16×16 | RF=9 |
+| pointwise_conv | 32 → 16 | 32×32 → 32×32 | RF=5 |
 
 #### 🌲 Block 2: Mid-level Features
 | Layer | Input → Output | Channels | Spatial | Receptive Field |
 |-------|----------------|----------|---------|-----------------|
-| basic_conv | 16 → 32 | 16×16 → 16×16 | RF=13 |
-| basic_conv | 32 → 64 | 16×16 → 16×16 | RF=17 |
-| basic_conv_stride_2 | 64 → 128 | 16×16 → 8×8 | RF=25 |
-| pointwise_conv | 128 → 32 | 8×8 → 8×8 | RF=25 |
+| basic_conv | 16 → 32 | 32×32 → 32×32 | RF=7 |
+| basic_conv | 32 → 64 | 32×32 → 32×32 | RF=9 |
+| pointwise_conv | 64 → 32 | 32×32 → 32×32 | RF=9 |
+| basic_conv_stride_2 | 32 → 32 | 32×32 → 16×16 | RF=11 |
 
 #### 🌲 Block 3: Advanced Features with Depthwise Separable Convolutions
 | Layer | Input → Output | Channels | Spatial | Receptive Field |
 |-------|----------------|----------|---------|-----------------|
-| DepthwiseSeparableConv | 32 → 64 | 8×8 → 8×8 | RF=33 |
-| DepthwiseSeparableConv | 64 → 128 | 8×8 → 8×8 | RF=41 |
-| dilated_conv | 128 → 256 | 8×8 → 4×4 | RF=57 |
-| pointwise_conv | 256 → 64 | 4×4 → 4×4 | RF=57 |
+| DepthwiseSeparableConv | 32 → 64 | 16×16 → 16×16 | RF=15 |
+| DepthwiseSeparableConv | 64 → 128 | 16×16 → 16×16 | RF=19 |
+| pointwise_conv | 128 → 64 | 16×16 → 16×16 | RF=19 |
+| dilated_conv | 64 → 64 | 16×16 → 8×8 | RF=27 |
 
 #### 🌲 Block 4: Final Feature Processing
 | Layer | Input → Output | Channels | Spatial | Receptive Field |
 |-------|----------------|----------|---------|-----------------|
-| DepthwiseSeparableConv | 64 → 128 | 4×4 → 4×4 | RF=73 |
-| DepthwiseSeparableConv | 128 → 256 | 4×4 → 4×4 | RF=89 |
-| dilated_conv | 256 → 512 | 4×4 → 2×2 | RF=121 |
-| pointwise_conv | 512 → 64 | 2×2 → 2×2 | RF=121 |
+| DepthwiseSeparableConv | 64 → 128 | 8×8 → 8×8 | RF=35 |
+| DepthwiseSeparableConv | 128 → 256 | 8×8 → 8×8 | RF=43 |
+| pointwise_conv | 256 → 64 | 8×8 → 8×8 | RF=43 |
 
 #### 🎯 Final Classification
 | Layer | Input → Output | Channels | Spatial | Purpose |
 |-------|----------------|----------|---------|---------|
-| pointwise_conv | 64 → 10 | 2×2 → 2×2 | Channel reduction |
-| AdaptiveAvgPool2d | 10 | 2×2 → 1×1 | Global pooling |
+| pointwise_conv | 64 → 10 | 8×8 → 8×8 | Channel reduction |
+| AdaptiveAvgPool2d | 10 | 8×8 → 1×1 | Global pooling |
 | **Output** | **10 classes** | **CIFAR-10 categories** | **Classification** |
 
 ### 🔧 Key Architectural Components
@@ -94,18 +106,60 @@ Conv2d(1×1) → BatchNorm2d → ReLU
 - **Benefits**: Efficient channel-wise operations
 - **Use case**: Feature compression and expansion
 
+### 📐 Receptive Field Analysis
+
+#### RF Calculation Formula
+```
+RF_new = RF_old + (kernel_size - 1) × stride × dilation
+```
+
+#### Progressive RF Growth
+| Block | RF Range | Purpose |
+|-------|----------|---------|
+| **Block 1** | 3 → 5 | Basic feature detection |
+| **Block 2** | 7 → 11 | Mid-level patterns |
+| **Block 3** | 15 → 27 | Complex features with dilation |
+| **Block 4** | 35 → 43 | High-level semantic features |
+
+#### Final Receptive Field: **43×43 pixels**
+- Covers **~1.4×** the input image size (32×32)
+- Enables global context understanding
+- Optimal for CIFAR-10's 32×32 resolution
+
+### 🔄 Spatial Progression & Feature Evolution
+
+#### Feature Map Evolution
+```
+Input:     3×32×32    (RGB channels)
+Block 1:   16×32×32   (Maintains resolution, basic features)
+Block 2:   32×16×16   (First downsampling, mid-level features)
+Block 3:   64×8×8     (Second downsampling, complex features)
+Block 4:   64×8×8     (Final processing, semantic features)
+Output:    10×1×1     (Global pooling, classification)
+```
+
+#### Channel Progression Strategy
+- **Expansion Phase**: Increase channels to capture diverse features
+- **Compression Phase**: Reduce channels via pointwise convolutions
+- **Efficiency**: Balance between representational power and parameter count
+
+#### Spatial Downsampling Points
+1. **Block 2**: 32×32 → 16×16 (stride=2 convolution)
+2. **Block 3**: 16×16 → 8×8 (dilated convolution with stride=2)
+3. **Final**: 8×8 → 1×1 (Global Average Pooling)
+
 ## 📊 Model Parameters
 
 | Metric | Value | Description |
 |--------|-------|-------------|
-| **Total Parameters** | 1,707,236 | All model parameters |
-| **Trainable Parameters** | 1,707,236 | Parameters that can be updated |
+| **Total Parameters** | 157,732 | All model parameters |
+| **Trainable Parameters** | 157,732 | Parameters that can be updated |
 | **Non-trainable Parameters** | 0 | Fixed parameters (none) |
-| **Model Size** | 6.51 MB | Memory footprint |
-| **Forward Pass** | 3.05 MB | Memory during inference |
-| **Parameter Efficiency** | ~0.17M per 1% accuracy | Parameters per accuracy point |
+| **Model Size** | ~0.6 MB | Memory footprint |
+| **Forward Pass** | ~0.3 MB | Memory during inference |
+| **Parameter Efficiency** | ~0.0018M per 1% accuracy | Parameters per accuracy point |
 
-> **Efficiency Note**: The model achieves 85.49% accuracy with only 1.7M parameters, making it highly parameter-efficient compared to larger architectures.
+> **Efficiency Note**: The model achieves 85.49% accuracy with only 0.16M parameters, making it extremely parameter-efficient compared to larger architectures.
 
 ## ⚙️ Training Configuration
 
@@ -301,7 +355,7 @@ jupyter notebook ERA4S7.ipynb
 4. **Batch Normalization**: Enables stable training with higher learning rates
 
 ### 📊 Performance Insights
-1. **Parameter Efficiency**: 0.17M parameters per 1% accuracy
+1. **Parameter Efficiency**: 0.0018M parameters per 1% accuracy
 2. **Convergence**: Stable training with minimal overfitting
 3. **Scalability**: Architecture scales well with data augmentation
 4. **Reproducibility**: Consistent results across different runs
